@@ -39,7 +39,7 @@ class SupabaseStorage:
         self.client.table("dse_collection_runs").update({"status": "success", "rows_collected": rows_collected}).eq("id", run_id).execute()
 
     def finish_historical_run(self, run_id: str, rows_collected: int, results: list[dict]) -> None:
-        self.client.table("dse_collection_runs").update({"status": "success", "rows_collected": rows_collected, "error_message": json.dumps({"results": results}, separators=(",", ":"))[:2000]}).eq("id", run_id).execute()
+        self.client.table("dse_collection_runs").update({"status": "success" if all(r.get("status") == "complete" for r in results) else "failed", "rows_collected": rows_collected, "error_message": json.dumps({"results": results}, separators=(",", ":"))}).eq("id", run_id).execute()
 
     def skip_run(self, run_id: str, reason: str) -> None:
         self.client.table("dse_collection_runs").update({"status": "skipped", "error_message": reason[:2000]}).eq("id", run_id).execute()
