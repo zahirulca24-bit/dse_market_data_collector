@@ -1,0 +1,33 @@
+name: DSE-AS-11 isolated build and regression
+on:
+  push:
+    branches: [dse-as11-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dependencies and regression
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m pip check
+          python -m pytest -q
+      - name: Build frontend and backend dependencies
+        if: always()
+        run: bash build.sh
+      - name: Read-only archive pilot
+        if: always()
+        run: python tests/as09_archive_pilot.py

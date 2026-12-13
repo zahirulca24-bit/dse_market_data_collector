@@ -5,10 +5,8 @@ echo "==> Installing Python dependencies..."
 pip install -r requirements.txt
 
 echo "==> Building current frontend source (includes admin login)..."
-corepack enable
-corepack prepare pnpm@10.4.1 --activate
-pnpm install --frozen-lockfile
-pnpm --filter @workspace/dse-market-dashboard run build
+npx --yes --package=pnpm@10.4.1 pnpm install --frozen-lockfile
+npx --yes --package=pnpm@10.4.1 pnpm --filter @workspace/dse-market-dashboard run build
 
 test -f artifacts/dse-market-dashboard/dist/public/index.html
 test -d artifacts/dse-market-dashboard/dist/public/assets
