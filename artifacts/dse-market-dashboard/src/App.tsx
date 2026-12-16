@@ -6,6 +6,7 @@ import { Toaster } from '@/components/ui/toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import NotFound from '@/pages/not-found';
 import MarketDashboard from '@/pages/market-dashboard';
+import PublicMarketDashboard from '@/pages/public-market-dashboard';
 import HistoricalExplorer from '@/pages/historical-explorer';
 import IngestionMonitor from '@/pages/ingestion-monitor';
 import SectorMapping from '@/pages/sector-mapping';
@@ -28,7 +29,7 @@ function Router() {
     // survives a page crash.
     <RoutedErrorBoundary>
       <Switch>
-         <Route path="/" component={MarketDashboard} />
+         <Route path="/admin" component={MarketDashboard} />
          <Route path="/chart" component={AdvancedChartPage} />
          <Route path="/agents" component={AgentAnalysisPage} />
          <Route path="/journal" component={TradeJournalPage} />
@@ -52,7 +53,10 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
-          <AdminGate><Router /></AdminGate>
+          <Switch>
+            <Route path="/" component={PublicMarketDashboard} />
+            <Route><AdminGate><Router /></AdminGate></Route>
+          </Switch>
         </WouterRouter>
         <Toaster />
       </TooltipProvider>

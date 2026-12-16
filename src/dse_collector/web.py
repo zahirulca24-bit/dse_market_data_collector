@@ -245,7 +245,8 @@ def stock_history(symbol: str) -> list[dict]: return history(_storage(), symbol)
 
 
 @app.get("/api/market/stocks/{symbol}/daily-history")
-def stock_daily_history(symbol: str) -> list[dict]: return daily_history(_storage(), symbol)
+def stock_daily_history(symbol: str, archive_only: bool = False) -> list[dict]:
+    return daily_history(_storage(), symbol, archive_only=archive_only)
 
 
 @app.get("/api/market/monitoring")
