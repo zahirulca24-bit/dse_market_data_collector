@@ -49,7 +49,7 @@ export default function AdminGate({ children }: { children: ReactNode }) {
       <form onSubmit={login} className="w-full max-w-sm rounded-xl border border-border bg-card p-7 space-y-5">
         <div>
           <h1 className="text-2xl font-semibold">DSE Admin Login</h1>
-          <p className="mt-2 text-sm text-muted-foreground">Sign in to access your market dashboard and trading controls.</p>
+          <p className="mt-2 text-sm text-muted-foreground">Sign in to access admin and trading controls.</p>
         </div>
         <label className="block text-sm">Login ID
           <input autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)}
@@ -65,6 +65,7 @@ export default function AdminGate({ children }: { children: ReactNode }) {
           className="w-full rounded-md bg-primary px-4 py-3 font-medium text-primary-foreground disabled:opacity-50">
           {submitting ? 'Signing in…' : 'Sign in'}
         </button>
+        <a href="/" className="block text-center text-sm text-primary underline">Back to public market dashboard</a>
       </form>
     </main>
   );
