@@ -16,7 +16,78 @@ def round_down_dse_tick(val: float) -> float:
     return round(math.floor(val * 10.0) / 10.0, 2)
 
 
-def round_up_dse_tick(val: flo…638 tokens truncated…1% below 5-session swing low (৳{pivot_low:.2f}) = ৳{raw_stop:.2f}"
+def round_up_dse_tick(val: float) -> float:
+    """Rounds up to nearest 0.10 BDT tick."""
+    import math
+    return round(math.ceil(val * 10.0) / 10.0, 2)
+
+
+def calculate_atr14(bars: list[dict]) -> float:
+    """Calculates Wilder's 14-period Average True Range (ATR)."""
+    if len(bars) < 2:
+        return 1.0
+
+    trs = []
+    for i in range(1, len(bars)):
+        high = float(bars[i].get("high") or bars[i].get("close") or 0)
+        low = float(bars[i].get("low") or bars[i].get("close") or 0)
+        prev_close = float(bars[i - 1].get("close") or 0)
+        tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+        trs.append(tr)
+
+    if not trs:
+        return 1.0
+
+    period = min(14, len(trs))
+    atr = sum(trs[:period]) / period
+    for tr in trs[period:]:
+        atr = (atr * (period - 1) + tr) / period
+
+    return max(0.10, atr)
+
+
+def compute_exit_plan(
+    symbol: str,
+    entry_price: float,
+    bars: list[dict],
+    stop_rule: str = "atr_1_5",
+    custom_stop: float | None = None,
+    custom_target: float | None = None,
+) -> dict[str, Any]:
+    """
+    Computes professional stop-loss, R-multiple profit targets, and dynamic trailing rules.
+    """
+    if entry_price <= 0:
+        return {"error": "Entry price must be greater than 0"}
+
+    e = round(entry_price, 2)
+    atr = calculate_atr14(bars)
+
+    # Determine stop loss
+    detail = ""
+    if stop_rule == "custom" and custom_stop is not None and custom_stop > 0:
+        raw_stop = custom_stop
+        rule_label = "Custom Fixed Stop"
+        detail = f"Manual stop set at ৳{custom_stop:.2f}"
+    elif stop_rule == "atr_2_0":
+        raw_stop = e - 2.0 * atr
+        rule_label = "2.0x ATR Volatility Stop"
+        detail = f"৳{e:.2f} - (2.0 x ATR ৳{atr:.2f}) = ৳{raw_stop:.2f}"
+    elif stop_rule == "pct_3":
+        raw_stop = e * 0.97
+        rule_label = "3.0% Fixed Stop"
+        detail = f"৳{e:.2f} x (1 - 3%) = ৳{raw_stop:.2f}"
+    elif stop_rule == "pct_5":
+        raw_stop = e * 0.95
+        rule_label = "5.0% Fixed Stop"
+        detail = f"৳{e:.2f} x (1 - 5%) = ৳{raw_stop:.2f}"
+    elif stop_rule == "pivot_support":
+        # Lowest close of prior 5 bars
+        closes = [float(b["close"]) for b in bars[-6:-1] if b.get("close")]
+        pivot_low = min(closes) if closes else e * 0.97
+        raw_stop = pivot_low * 0.99
+        rule_label = "Pivot Support Stop"
+        detail = f"1% below 5-session swing low (৳{pivot_low:.2f}) = ৳{raw_stop:.2f}"
     else:  # default to atr_1_5
         raw_stop = e - 1.5 * atr
         rule_label = "1.5x ATR Volatility Stop"
