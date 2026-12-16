@@ -156,13 +156,17 @@ def evaluate_all_candidates(
     storage: SupabaseStorage,
     force_refresh: bool = False,
     min_volume_x: float = 1.0,
+    *,
+    candidates: list[dict[str, Any]] | None = None,
+    quote_snapshot: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Evaluates tactical entry setups for all candidates identified by Agent 1 (Scanner).
     """
     # 1. Get candidates from Agent 1
-    scan_res = run_scanner(storage, force_refresh=force_refresh)
-    candidates = scan_res.get("candidates", [])
+    if candidates is None:
+        scan_res = run_scanner(storage, force_refresh=force_refresh)
+        candidates = scan_res.get("candidates", [])
 
     if not candidates:
         return {
@@ -176,11 +180,13 @@ def evaluate_all_candidates(
     symbols = [c["symbol"] for c in candidates[:50]]
     
     # Get quotes lookup
-    try:
-        latest_quotes = storage.latest_quotes(1000)
-        quote_lookup = {q["trade_code"]: q for q in latest_quotes if "trade_code" in q}
-    except Exception:
-        quote_lookup = {}
+    quote_lookup = quote_snapshot
+    if quote_lookup is None:
+        try:
+            latest_quotes = storage.latest_quotes(1000)
+            quote_lookup = {q["trade_code"]: q for q in latest_quotes if "trade_code" in q}
+        except Exception:
+            quote_lookup = {}
 
     from collections import defaultdict
     bars_by_sym = defaultdict(list)
