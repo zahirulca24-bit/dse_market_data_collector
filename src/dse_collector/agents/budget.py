@@ -172,6 +172,7 @@ def evaluate_budget_watchlist(
             max_position_pct=max_position_pct,
         )
         sized["setup"] = p.get("setup", "breakout")
+        sized["history_date"] = p.get("history_date")
         sized_orders.append(sized)
 
     return {

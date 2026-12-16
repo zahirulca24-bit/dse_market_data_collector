@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .broker import load_paper_account
-from .alerts import send_telegram_alert
+from .alerts import send_telegram_alert, telegram_accepted
 from ..storage import SupabaseStorage
 
 logger = logging.getLogger("dse_collector.agents.reports_engine")
@@ -262,6 +262,9 @@ def dispatch_market_close_daily_report(
 
     try:
         res = send_telegram_alert(telegram_bot_token, telegram_chat_id, message_text)
+        if not telegram_accepted(res):
+            return {"status": res.get("status") if res.get("status") in ("unknown", "retryable") else "error",
+                    "telegram_result": res}
         state["last_dispatched_date"] = today_str
         _save_reports_state(state)
         return {"status": "success", "telegram_result": res}

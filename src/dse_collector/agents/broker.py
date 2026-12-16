@@ -520,15 +520,16 @@ def evaluate_autopilot_paper_trades(
     """
     from .scanner import run_scanner
     from .entry import evaluate_all_candidates
-    from .alerts import send_telegram_alert, get_dse_clock
+    from .alerts import dispatch_telegram_signal, fresh_live_quotes, get_dse_clock, previous_market_date, _market_now
 
-    clock = get_dse_clock()
+    now = _market_now()
+    clock = get_dse_clock(now)
     is_open = clock.get("state") == "OPEN"
 
     state = load_paper_account()
 
-    # Unless explicitly forced by manual user click in dashboard, do not trade when market is closed!
-    if not force and not is_open:
+    # Manual force is not an override of the live-data safety gate.
+    if not is_open:
         return {
             "status": "skipped",
             "message": f"DSE Market is {clock.get('state')} ({clock.get('status_text')}). Auto-pilot orders are disabled outside trading hours (10:00 AM - 02:20 PM BST).",
@@ -536,21 +537,25 @@ def evaluate_autopilot_paper_trades(
             "account_summary": get_account_summary(state, storage),
         }
 
+    quotes = fresh_live_quotes(storage, now)
+    if not quotes:
+        return {"status": "skipped", "message": "No fresh same-session quotes", "executed_count": 0,
+                "closed_triggers_count": 0}
+    history_date = previous_market_date(now)
     positions = state.get("positions", {})
     executed_trades: list[dict[str, Any]] = []
     closed_triggers: list[dict[str, Any]] = []
-    today = datetime.datetime.now(BST_OFFSET).date()
-    today_str = today.strftime("%Y-%m-%d")
+    today = now.date()
+    today_str = today.isoformat()
 
     # 1. Sync live market prices & trigger SL / TP bracket exits ONLY FOR MATURED SHARES
     symbols_to_close = []
     for sym, pos in list(positions.items()):
-        bars = storage.daily_history_for_symbol(sym, limit=1)
-        if not bars:
+        quote = quotes.get(sym.upper())
+        if quote is None:
             continue
-        ltp = float(bars[-1].get("close", 0.0) or bars[-1].get("ltp", 0.0))
-        if ltp > 0:
-            pos["current_ltp"] = ltp
+        ltp = quote["ltp"]
+        pos["current_ltp"] = ltp
 
         # Check DSE T+2 settlement maturity
         settle_str = pos.get("settlement_date")
@@ -591,7 +596,7 @@ def evaluate_autopilot_paper_trades(
                 emoji = "🎯" if "TAKE_PROFIT" in reason else "🛑"
                 title = "TAKE-PROFIT TARGET ACHIEVED (SWING EXIT)" if "TAKE_PROFIT" in reason else "STOP-LOSS HIT (RISK PROTECTED)"
                 msg = (
-                    f"{emoji} <b>[DSE AUTO-PILOT EXIT] {title}</b>\n\n"
+                    f"{emoji} <b>[DSE PAPER AUTO-PILOT EXIT] {title}</b>\n\n"
                     f"• Symbol: <b>{sym}</b>\n"
                     f"• Exit Price: <b>৳{exit_p:,.2f}</b>\n"
                     f"• Realized P&L: <b>৳{pnl:+,.2f}</b>\n"
@@ -599,10 +604,8 @@ def evaluate_autopilot_paper_trades(
                     f"• Reason: <code>{reason}</code>\n"
                     f"• Capital preserved & returned to available cash."
                 )
-                try:
-                    send_telegram_alert(telegram_bot_token, telegram_chat_id, msg)
-                except Exception as tg_err:
-                    logger.debug("Failed sending Telegram SL/TP alert: %s", tg_err)
+                closed_triggers[-1]["telegram"] = dispatch_telegram_signal(
+                    telegram_bot_token, telegram_chat_id, msg, now, observed_at=quotes[sym.upper()]["captured_at"])
 
     if not symbols_to_close:
         save_paper_account(state)
@@ -620,10 +623,12 @@ def evaluate_autopilot_paper_trades(
     }
 
     if slots_available > 0 and cash >= 15000.0:
-        scan_res = run_scanner(storage)
-        cands = scan_res.get("candidates", [])
+        scan_res = run_scanner(storage, force_refresh=force)
+        cands = [c for c in scan_res.get("candidates", [])
+                 if c.get("date") == history_date and c.get("symbol") in quotes]
         if cands:
-            eval_res = evaluate_all_candidates(storage, cands[:15])
+            eval_res = evaluate_all_candidates(
+                storage, candidates=cands[:15], quote_snapshot=quotes)
             entries = eval_res.get("entries", [])
             for e in entries:
                 if slots_available <= 0 or cash < 15000.0:
@@ -634,7 +639,7 @@ def evaluate_autopilot_paper_trades(
                     continue
 
                 status_badge = e.get("status_badge", "")
-                if status_badge != "Triggered Breakout":
+                if status_badge != "Triggered Breakout" or e.get("date") != history_date:
                     continue
 
                 ltp = float(e.get("ltp") or 0.0)
@@ -678,7 +683,7 @@ def evaluate_autopilot_paper_trades(
                     if telegram_bot_token and telegram_chat_id:
                         total_val = round(qty * ltp, 2)
                         msg = (
-                            f"🤖 <b>[DSE AUTO-PILOT BUY EXECUTED]</b>\n\n"
+                            f"🤖 <b>[DSE PAPER AUTO-PILOT BUY]</b>\n\n"
                             f"• Stock: <b>{sym}</b>\n"
                             f"• Action: <b>BUY (Delivery Swing)</b>\n"
                             f"• Quantity: <b>{qty:,} shares</b> @ <b>৳{ltp:,.2f}</b>\n"
@@ -689,10 +694,8 @@ def evaluate_autopilot_paper_trades(
                             f"• Strategy: <b>20-Day Breakout + Volume Surge</b>\n\n"
                             f"<i>Strict DSE rules enforced. Synced with Paper Portfolio & Journal.</i>"
                         )
-                        try:
-                            send_telegram_alert(telegram_bot_token, telegram_chat_id, msg)
-                        except Exception as tg_err:
-                            logger.debug("Failed sending Telegram buy alert: %s", tg_err)
+                        executed_trades[-1]["telegram"] = dispatch_telegram_signal(
+                            telegram_bot_token, telegram_chat_id, msg, now, observed_at=quotes[sym.upper()]["captured_at"])
 
     return {
         "status": "success",

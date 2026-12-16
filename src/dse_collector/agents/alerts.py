@@ -3,6 +3,8 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import math
+import threading
 import os
 import time
 import urllib.error
@@ -43,6 +45,103 @@ SESSION_POST_CLOSE = datetime.time(14, 30)
 # In-memory storage for active alerts and history
 _ACTIVE_RULES: list[dict[str, Any]] = []
 _ALERT_HISTORY: list[dict[str, Any]] = []
+_PENDING_TELEGRAM: list[dict[str, Any]] = []
+_TELEGRAM_LOCK = threading.Lock()
+MAX_SIGNAL_QUOTE_AGE_SECONDS = 300
+MAX_TELEGRAM_ATTEMPTS = 3
+
+
+def _market_now() -> datetime.datetime:
+    return datetime.datetime.now(BST_OFFSET)
+
+
+def positive_price(value: Any) -> float | None:
+    try:
+        price = float(value)
+    except (ValueError, TypeError):
+        return None
+    return price if math.isfinite(price) and price > 0 else None
+
+
+def fresh_live_quotes(storage: SupabaseStorage, now: datetime.datetime) -> dict[str, dict[str, Any]]:
+    """Only same-session, recent collector observations; never substitute OHLCV."""
+    result = {}
+    for row in storage.latest_quotes(1000):
+        symbol, ltp = row.get("trade_code"), positive_price(row.get("ltp"))
+        if not symbol or ltp is None:
+            continue
+        try:
+            captured = datetime.datetime.fromisoformat(str(row.get("snapshot_at")).replace("Z", "+00:00"))
+            if captured.tzinfo is None:
+                continue
+            captured = captured.astimezone(BST_OFFSET)
+            age = (now - captured).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if (captured.date() == now.date() and SESSION_OPEN <= captured.time() < SESSION_CLOSE
+                and 0 <= age <= MAX_SIGNAL_QUOTE_AGE_SECONDS):
+            result[str(symbol).upper()] = {**row, "ltp": ltp, "captured_at": captured}
+    return result
+
+
+def previous_market_date(now: datetime.datetime) -> str:
+    date = now.date() - datetime.timedelta(days=1)
+    while date.weekday() in (4, 5) or date.isoformat() in DSE_HOLIDAYS_2026:
+        date -= datetime.timedelta(days=1)
+    return date.isoformat()
+
+
+def telegram_accepted(result: dict[str, Any]) -> bool:
+    return result.get("status") == "success" and isinstance(result.get("message_id"), int)
+
+
+def _attempt_telegram(token: str, chat_id: str, item: dict[str, Any], now: datetime.datetime) -> bool:
+    item["attempts"] += 1
+    reply = send_telegram_alert(token, chat_id, item["text"])
+    receipt = item["receipt"]
+    receipt.update(reply, attempts=item["attempts"])
+    if telegram_accepted(reply):
+        logger.info("Telegram accepted message_id=%s", reply["message_id"])
+        return True
+    if reply.get("status") == "retryable" and item["attempts"] < MAX_TELEGRAM_ATTEMPTS:
+        delay = max(1, reply.get("retry_after_seconds", 60))
+        item["next_attempt"] = now + datetime.timedelta(seconds=delay)
+        if item["next_attempt"] <= item["expires"]:
+            receipt["status"] = "pending"
+            return False
+    receipt["status"] = "failed" if reply.get("status") == "retryable" else reply.get("status", "unknown")
+    logger.warning("Telegram delivery not confirmed; status=%s", receipt["status"])
+    return False
+
+
+def dispatch_telegram_signal(
+    token: str, chat_id: str, text: str, now: datetime.datetime,
+    *, observed_at: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Retry explicitly rejected throttled sends; never blindly resend an ambiguous response."""
+    receipt: dict[str, Any] = {}
+    item = {"text": text, "receipt": receipt, "attempts": 0, "destination": chat_id,
+            "expires": (observed_at or now) + datetime.timedelta(seconds=MAX_SIGNAL_QUOTE_AGE_SECONDS)}
+    with _TELEGRAM_LOCK:
+        _attempt_telegram(token, chat_id, item, now)
+        if receipt.get("status") == "pending":
+            _PENDING_TELEGRAM.append(item)
+    return receipt
+
+
+def retry_pending_telegram(token: str, chat_id: str, now: datetime.datetime) -> int:
+    accepted = 0
+    with _TELEGRAM_LOCK:
+        for item in _PENDING_TELEGRAM[:]:
+            if item["expires"] < now or item["expires"].date() != now.date():
+                item["receipt"]["status"] = "expired"
+                _PENDING_TELEGRAM.remove(item)
+            elif item["destination"] == chat_id and item["next_attempt"] <= now:
+                accepted += int(_attempt_telegram(token, chat_id, item, now))
+                if item["receipt"].get("status") != "pending":
+                    _PENDING_TELEGRAM.remove(item)
+    return accepted
+
 
 
 def get_dse_clock(custom_dt: datetime.datetime | None = None) -> dict[str, Any]:
@@ -126,6 +225,18 @@ def get_dse_clock(custom_dt: datetime.datetime | None = None) -> dict[str, Any]:
     }
 
 
+def _telegram_reply(body: dict[str, Any], default_code: int | None = None) -> dict[str, Any]:
+    result = body.get("result")
+    if body.get("ok") is True and isinstance(result, dict) and isinstance(result.get("message_id"), int):
+        return {"status": "success", "message_id": result["message_id"]}
+    code = body.get("error_code", default_code)
+    if code == 429:
+        parameters = body.get("parameters") or {}
+        retry_after = parameters.get("retry_after", 60)
+        return {"status": "retryable", "retry_after_seconds": retry_after if isinstance(retry_after, int) else 60}
+    return {"status": "error" if body.get("ok") is False else "unknown", "http_code": code}
+
+
 def send_telegram_alert(
     bot_token: str,
     chat_id: str,
@@ -160,16 +271,19 @@ def send_telegram_alert(
         with urllib.request.urlopen(req, timeout=10) as resp:
             resp_body = resp.read().decode("utf-8")
             result = json.loads(resp_body)
-            return {
-                "status": "success" if result.get("ok") else "error",
-                "details": result,
-            }
+            return _telegram_reply(result)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            try:
+                data = json.loads(exc.read())
+                return _telegram_reply(data, default_code=429)
+            except (ValueError, OSError):
+                return {"status": "retryable", "retry_after_seconds": 60}
+        logger.warning("Telegram rejected request: HTTP %s", exc.code)
+        return {"status": "unknown" if exc.code >= 500 else "error", "http_code": exc.code}
     except Exception as exc:
-        logger.warning("Telegram dispatch failed: %s", exc)
-        return {
-            "status": "error",
-            "message": str(exc),
-        }
+        logger.warning("Telegram outcome unknown: %s", type(exc).__name__)
+        return {"status": "unknown", "error_type": type(exc).__name__}
 
 
 def send_webhook_alert(
@@ -255,7 +369,16 @@ def auto_populate_pipeline_alerts(storage: SupabaseStorage) -> list[dict[str, An
 
     created_rules: list[dict[str, Any]] = []
 
+    now = _market_now()
+    today = now.date().isoformat()
+    required_history_date = previous_market_date(now)
+    triggered_today = {
+        r["id"]: r["last_triggered_at"] for r in _ACTIVE_RULES
+        if str(r.get("last_triggered_at", ""))[:10] == today and r.get("status") == "TRIGGERED"
+    }
     for o in orders:
+        if o.get("history_date") != required_history_date:
+            continue
         sym = o["symbol"]
         entry = float(o["entry_price"])
         stop = float(o["stop_loss"])
@@ -276,7 +399,7 @@ def auto_populate_pipeline_alerts(storage: SupabaseStorage) -> list[dict[str, An
             "shares": shares,
             "reward_risk": rr,
             "channels": ["telegram", "webhook", "in_app"],
-            "created_at": datetime.datetime.now(BST_OFFSET).strftime("%Y-%m-%d %H:%M:%S"),
+            "created_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         }
         created_rules.append(tp_rule)
 
@@ -293,10 +416,13 @@ def auto_populate_pipeline_alerts(storage: SupabaseStorage) -> list[dict[str, An
             "shares": shares,
             "reward_risk": rr,
             "channels": ["telegram", "webhook", "in_app"],
-            "created_at": datetime.datetime.now(BST_OFFSET).strftime("%Y-%m-%d %H:%M:%S"),
+            "created_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         }
         created_rules.append(sl_rule)
 
+    for rule in created_rules:
+        if rule["id"] in triggered_today:
+            rule.update(status="TRIGGERED", last_triggered_at=triggered_today[rule["id"]])
     _ACTIVE_RULES = created_rules
     return created_rules
 
@@ -313,12 +439,19 @@ def check_and_evaluate_alerts(
     """
     global _ACTIVE_RULES, _ALERT_HISTORY
 
-    if not _ACTIVE_RULES:
-        auto_populate_pipeline_alerts(storage)
-
-    clock = get_dse_clock()
+    now = _market_now()
+    clock = get_dse_clock(now)
     fired_alerts: list[dict[str, Any]] = []
-    price_cache: dict[str, float] = {}
+    accepted = 0
+    quotes = fresh_live_quotes(storage, now) if clock.get("state") == "OPEN" else {}
+    if clock.get("state") == "OPEN" and telegram_bot_token and telegram_chat_id:
+        accepted += retry_pending_telegram(telegram_bot_token, telegram_chat_id, now)
+
+    if quotes:
+        # Do not carry yesterday's rule state into a new trading day.
+        today = now.date().isoformat()
+        if not _ACTIVE_RULES or any(str(r.get("created_at", ""))[:10] != today for r in _ACTIVE_RULES):
+            auto_populate_pipeline_alerts(storage)
 
     for rule in _ACTIVE_RULES:
         if rule.get("status") != "ACTIVE":
@@ -328,16 +461,10 @@ def check_and_evaluate_alerts(
         thresh = float(rule["threshold"])
         rule_type = rule["rule_type"]
 
-        # Fetch latest price with caching
-        if sym in price_cache:
-            ltp = price_cache[sym]
-        else:
-            bars = storage.daily_history_for_symbol(sym, limit=2)
-            if bars:
-                ltp = float(bars[0].get("close", 0.0) or bars[0].get("ltp", 0.0))
-            else:
-                ltp = float(rule.get("current_price", 0.0))
-            price_cache[sym] = ltp
+        quote = quotes.get(sym.upper())
+        if quote is None:
+            continue
+        ltp = quote["ltp"]
 
         rule["current_price"] = ltp
 
@@ -351,8 +478,8 @@ def check_and_evaluate_alerts(
             triggered = True
             trigger_reason = f"LTP ৳{ltp:.2f} breached stop loss floor ৳{thresh:.2f}"
         elif rule_type == "PCT_MOVE":
-            prev_close = float(bars[1].get("close", ltp)) if len(bars) > 1 else ltp
-            if prev_close > 0:
+            prev_close = positive_price(quote.get("yesterday_close"))
+            if prev_close is not None:
                 pct = ((ltp - prev_close) / prev_close) * 100.0
                 if abs(pct) >= thresh:
                     triggered = True
@@ -360,7 +487,7 @@ def check_and_evaluate_alerts(
 
         if triggered:
             rule["status"] = "TRIGGERED"
-            rule["last_triggered_at"] = datetime.datetime.now(BST_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+            rule["last_triggered_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
 
             alert_event = {
                 "alert_id": rule["id"],
@@ -384,7 +511,9 @@ def check_and_evaluate_alerts(
                     message=trigger_reason,
                     extra={"shares": rule.get("shares"), "reward_risk": rule.get("reward_risk")},
                 )
-                tg_res = send_telegram_alert(telegram_bot_token, telegram_chat_id, formatted_msg)
+                tg_res = dispatch_telegram_signal(
+                    telegram_bot_token, telegram_chat_id, formatted_msg, now, observed_at=quote["captured_at"])
+                accepted += int(telegram_accepted(tg_res))
                 alert_event["dispatch_results"]["telegram"] = tg_res
 
             # Optional dispatch to Webhook
@@ -401,6 +530,9 @@ def check_and_evaluate_alerts(
         "total_rules": len(_ACTIVE_RULES),
         "active_rules_count": sum(1 for r in _ACTIVE_RULES if r.get("status") == "ACTIVE"),
         "fired_alerts_count": len(fired_alerts),
+        "fresh_quote_count": len(quotes),
+        "telegram_accepted_count": accepted,
+        "telegram_pending_count": len(_PENDING_TELEGRAM),
         "fired_alerts": fired_alerts,
         "recent_history": _ALERT_HISTORY[:15],
         "rules": _ACTIVE_RULES,

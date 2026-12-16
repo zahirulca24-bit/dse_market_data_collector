@@ -87,7 +87,7 @@ async def _historical_scheduler_loop() -> None:
 
             # Automated live market quote collection, Telegram alert & Auto-Pilot Paper Trading
             try:
-                await asyncio.to_thread(collect_once, "scheduler", False)
+                collection = await asyncio.to_thread(collect_once, "scheduler", False)
                 tg_token = os.getenv("TELEGRAM_BOT_TOKEN")
                 tg_chat = os.getenv("TELEGRAM_CHAT_ID")
                 webhook_url = os.getenv("WEBHOOK_ALERT_URL")
@@ -95,7 +95,8 @@ async def _historical_scheduler_loop() -> None:
 
                 # DSE Market Hours Guard: Alerts and Auto-Pilot only run live during market hours (10:00 - 14:20 BST, Sun-Thu)!
                 clock = get_dse_clock()
-                if clock.get("state") == "OPEN":
+                if (clock.get("state") == "OPEN" and collection.get("status") == "success"
+                        and collection.get("rows_collected", 0) > 0):
                     if tg_token and tg_chat:
                         alert_eval = await asyncio.to_thread(
                             check_and_evaluate_alerts,
@@ -104,8 +105,10 @@ async def _historical_scheduler_loop() -> None:
                             tg_chat,
                             webhook_url,
                         )
-                        if alert_eval.get("fired_alerts_count", 0) > 0:
-                            logger.info("Dispatched %s alerts to Telegram", alert_eval["fired_alerts_count"])
+                        if alert_eval.get("fired_alerts_count") or alert_eval.get("telegram_accepted_count"):
+                            logger.info("Alert rules triggered=%s; Telegram accepted=%s; pending=%s",
+                                        alert_eval["fired_alerts_count"], alert_eval["telegram_accepted_count"],
+                                        alert_eval["telegram_pending_count"])
 
                     auto_eval = await asyncio.to_thread(
                         evaluate_autopilot_paper_trades,
