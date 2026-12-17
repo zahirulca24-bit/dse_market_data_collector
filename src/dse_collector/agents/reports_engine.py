@@ -49,8 +49,10 @@ def get_daily_report_cards() -> list[dict[str, Any]]:
         date_str = exec_at[:10] if len(exec_at) >= 10 else datetime.datetime.now(BST_OFFSET).strftime("%Y-%m-%d")
         trades_by_date[date_str].append(ticket)
 
-    today_str = datetime.datetime.now(BST_OFFSET).strftime("%Y-%m-%d")
-    if today_str not in trades_by_date:
+    now_bst = datetime.datetime.now(BST_OFFSET)
+    today_str = now_bst.strftime("%Y-%m-%d")
+    # Only include today's empty card on DSE trading days (Sun-Thu; Friday=4, Saturday=5)
+    if today_str not in trades_by_date and now_bst.weekday() not in (4, 5):
         trades_by_date[today_str] = []
 
     cards = []
