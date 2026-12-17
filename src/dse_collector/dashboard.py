@@ -38,11 +38,8 @@ def history(storage: SupabaseStorage, symbol: str) -> list[dict]:
         ltp=_num(row.get("ltp")); points.append({"time":row.get("snapshot_at") or "","open":_num(row.get("close_price")) or ltp,"high":_num(row.get("high")) or ltp,"low":_num(row.get("low")) or ltp,"close":ltp,"volume":_int(row.get("volume"))})
     return points
 
-def daily_history(storage: SupabaseStorage, symbol: str, archive_only: bool = False) -> list[dict]:
+def daily_history(storage: SupabaseStorage, symbol: str) -> list[dict]:
     bars = [{"time":r.get("trade_date") or "","open":r.get("open"),"high":r.get("high"),"low":r.get("low"),"close":r.get("close"),"volume":_int(r.get("volume")),"valueMn":r.get("value_mn"),"source":r.get("source") or ""} for r in storage.daily_history_for_symbol(symbol)]
-    if archive_only:
-        return [bar for bar in bars if bar["source"] == "dse_archive_day_end"]
-
     try:
         latest_q = storage.quote_history(symbol, limit=1)
         if latest_q:
