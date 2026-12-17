@@ -149,7 +149,7 @@ app = FastAPI(title="DSE Market Data Collector", version="3.3.1", lifespan=lifes
 
 # This service exposes market data, not a browser login or trading console.
 # Keep the scheduler's independent bearer-token checks on /api/collector.
-_PUBLIC_DISABLED_PREFIXES = ("/api/auth", "/api/agents", "/api/portfolio", "/api/reports")
+_PUBLIC_DISABLED_PREFIXES = ("/api/auth",)
 
 
 @app.middleware("http")
