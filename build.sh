@@ -4,7 +4,7 @@ set -euo pipefail
 echo "==> Installing Python dependencies..."
 pip install -r requirements.txt
 
-echo "==> Building current frontend source (includes admin login)..."
+echo "==> Building current frontend source (public read-only dashboard)..."
 export COREPACK_HOME="${COREPACK_HOME:-$HOME/.cache/corepack}"
 mkdir -p "$COREPACK_HOME"
 pnpm_cmd=(corepack pnpm@10.32.1)
