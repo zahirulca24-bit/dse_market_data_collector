@@ -61,7 +61,7 @@ class Settings:
             ).strip(),
             market_timezone=os.getenv("MARKET_TIMEZONE", "Asia/Dhaka").strip(),
             market_open=os.getenv("MARKET_OPEN", "10:00").strip(),
-            market_close=os.getenv("MARKET_CLOSE", "14:10").strip(),
+            market_close=os.getenv("MARKET_CLOSE", "14:35").strip(),
             market_days=days,
             enforce_market_window=_as_bool("ENFORCE_MARKET_WINDOW", True),
             collector_interval_seconds=max(
