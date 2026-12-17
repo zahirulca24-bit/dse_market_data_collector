@@ -157,7 +157,11 @@ async def reject_public_control_requests(request: Request, call_next):
     path = request.url.path
     if any(path == prefix or path.startswith(prefix + "/") for prefix in _PUBLIC_DISABLED_PREFIXES):
         return JSONResponse({"detail": "Not found"}, status_code=404)
-    if request.method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/market/"):
+    if (
+        request.method not in ("GET", "HEAD", "OPTIONS")
+        and path.startswith("/api/market/")
+        and path != "/api/market/ai-analysis"
+    ):
         return JSONResponse({"detail": "Not found"}, status_code=404)
     return await call_next(request)
 
